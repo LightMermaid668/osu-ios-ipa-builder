@@ -49,11 +49,13 @@ jobs:
       - name: Install .NET 10
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "10.0.100"
 
       - name: Select Xcode 27.0 and install the iOS workload
         # Versions pinned to match ppy/osu CI at 2026.1215.0-lazer.
         # The .NET iOS workload and Xcode must be in sync or the build fails.
+        # Run inside osu-src so its global.json pins the .NET 10 SDK;
+        working-directory: osu-src
         run: |
           sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
           xcodebuild -version
