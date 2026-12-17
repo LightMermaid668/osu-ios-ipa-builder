@@ -1,0 +1,105 @@
+name: Build osu! iOS IPA (unsigned)
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/build-ios-ipa.yml"]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "ppy/osu tag or branch to build"
+        required: true
+        default: "2026.1215.0-lazer"
+        type: string
+      configuration:
+        description: "Build configuration"
+        required: true
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+
+permissions:
+  contents: read
+
+concurrency:
+  group: osu-ios-ipa-${{ inputs.ref || '2026.1215.0-lazer' }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    # Xcode 27 lives on its own runner image; macos-latest/macos-26 do not have it.
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      OSU_REF: ${{ inputs.ref || '2026.1215.0-lazer' }}
+      CONFIGURATION: ${{ inputs.configuration || 'Release' }}
+
+    steps:
+      - name: Checkout ppy/osu at the requested ref
+        uses: actions/checkout@v6
+        with:
+          repository: ppy/osu
+          ref: ${{ inputs.ref || '2026.1215.0-lazer' }}
+          path: osu-src
+          fetch-depth: 1
+
+      - name: Install .NET 10
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Select Xcode 27.0 and install the iOS workload
+        # Versions pinned to match ppy/osu CI at 2026.1215.0-lazer.
+        # The .NET iOS workload and Xcode must be in sync or the build fails.
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
+          xcodebuild -version
+          dotnet workload install ios --version 10.0.402
+
+      - name: Publish unsigned IPA
+        working-directory: osu-src
+        run: |
+          dotnet publish osu.iOS/osu.iOS.csproj \
+            -c "$CONFIGURATION" \
+            -f net10.0-ios \
+            -r ios-arm64 \
+            -p:Version="$OSU_REF" \
+            -p:EnableCodeSigning=false \
+            -p:CodesignKey= \
+            -p:CodesignProvision= \
+            -p:CodesignRequireProvisioningProfile=false \
+            -p:BuildIpa=true
+
+      - name: Collect IPA (fall back to packaging the .app)
+        id: collect
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          IPA="$(find osu-src/osu.iOS/bin -name '*.ipa' -print -quit)"
+          if [ -n "$IPA" ]; then
+            cp "$IPA" "dist/osu-${OSU_REF}-unsigned.ipa"
+          else
+            APP="$(find osu-src/osu.iOS/bin -name '*.app' -type d -print -quit)"
+            if [ -z "$APP" ]; then
+              echo "::error::No .ipa or .app found under osu-src/osu.iOS/bin"
+              find osu-src/osu.iOS/bin -maxdepth 6 | head -100
+              exit 1
+            fi
+            echo "No .ipa produced; packaging $APP manually"
+            mkdir -p dist/Payload
+            cp -R "$APP" dist/Payload/
+            (cd dist && zip -qry "osu-${OSU_REF}-unsigned.ipa" Payload && rm -rf Payload)
+          fi
+          ls -lh dist
+          shasum -a 256 "dist/osu-${OSU_REF}-unsigned.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: osu-${{ inputs.ref || '2026.1215.0-lazer' }}-unsigned-ipa
+          path: dist/*.ipa
+          if-no-files-found: error
+          retention-days: 14
